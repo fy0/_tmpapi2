@@ -1138,44 +1138,28 @@
           {{ t('keys.ccsImport.description') }}
         </p>
 
-        <div v-if="pendingCcsRow?.group?.platform === 'antigravity'" class="space-y-2">
+        <div v-if="ccsClientOptions.length" class="space-y-2">
           <p class="text-sm font-medium text-gray-900 dark:text-white">
-            {{ t('keys.ccsImport.clientSection') }}
+            {{ t(selectingCodexTransport ? 'keys.ccsClientSelect.transportTitle' : 'keys.ccsImport.clientSection') }}
           </p>
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <button
+              v-for="option in ccsClientOptions"
+              :key="option.clientType"
               type="button"
-              @click="selectedCcsClientType = 'claude'"
+              @click="selectedCcsClientType = option.clientType"
               :class="[
                 'flex items-center gap-3 rounded-lg border p-3 text-left transition-colors',
-                selectedCcsClientType === 'claude'
+                selectedCcsClientType === option.clientType
                   ? 'border-primary-500 bg-primary-50 text-primary-700 dark:border-primary-500 dark:bg-primary-900/20 dark:text-primary-300'
                   : 'border-gray-200 text-gray-700 hover:border-primary-300 hover:bg-primary-50/60 dark:border-dark-600 dark:text-gray-300 dark:hover:border-primary-600 dark:hover:bg-primary-900/10'
               ]"
             >
-              <Icon name="terminal" size="lg" class="shrink-0" />
+              <Icon :name="option.icon" size="lg" class="shrink-0" />
               <span class="min-w-0">
-                <span class="block text-sm font-medium">{{ t('keys.ccsClientSelect.claudeCode') }}</span>
+                <span class="block text-sm font-medium">{{ t(`keys.ccsClientSelect.${option.label}`) }}</span>
                 <span class="block text-xs text-gray-500 dark:text-gray-400">
-                  {{ t('keys.ccsClientSelect.claudeCodeDesc') }}
-                </span>
-              </span>
-            </button>
-            <button
-              type="button"
-              @click="selectedCcsClientType = 'gemini'"
-              :class="[
-                'flex items-center gap-3 rounded-lg border p-3 text-left transition-colors',
-                selectedCcsClientType === 'gemini'
-                  ? 'border-primary-500 bg-primary-50 text-primary-700 dark:border-primary-500 dark:bg-primary-900/20 dark:text-primary-300'
-                  : 'border-gray-200 text-gray-700 hover:border-primary-300 hover:bg-primary-50/60 dark:border-dark-600 dark:text-gray-300 dark:hover:border-primary-600 dark:hover:bg-primary-900/10'
-              ]"
-            >
-              <Icon name="sparkles" size="lg" class="shrink-0" />
-              <span class="min-w-0">
-                <span class="block text-sm font-medium">{{ t('keys.ccsClientSelect.geminiCli') }}</span>
-                <span class="block text-xs text-gray-500 dark:text-gray-400">
-                  {{ t('keys.ccsClientSelect.geminiCliDesc') }}
+                  {{ t(`keys.ccsClientSelect.${option.label}Desc`) }}
                 </span>
               </span>
             </button>
@@ -1529,6 +1513,22 @@ const showColumnDropdown = ref(false)
 const pendingCcsRow = ref<ApiKey | null>(null)
 const selectedCcsClientType = ref<CcSwitchClientType>('claude')
 const selectedCcsMirrorEndpoint = ref('')
+const selectingCodexTransport = computed(() => pendingCcsRow.value?.group?.platform === 'openai')
+const ccsClientOptions = computed(() => {
+  if (selectingCodexTransport.value) {
+    return [
+      { clientType: 'codex-http', icon: 'terminal', label: 'codexHttp' },
+      { clientType: 'codex-websocket', icon: 'terminal', label: 'codexWebSocket' }
+    ] as const
+  }
+  if (pendingCcsRow.value?.group?.platform === 'antigravity') {
+    return [
+      { clientType: 'claude', icon: 'terminal', label: 'claudeCode' },
+      { clientType: 'gemini', icon: 'sparkles', label: 'geminiCli' }
+    ] as const
+  }
+  return []
+})
 const selectedKey = ref<ApiKey | null>(null)
 const copiedKeyId = ref<number | null>(null)
 const groupSelectorKeyId = ref<number | null>(null)
@@ -2197,7 +2197,7 @@ const resetRateLimitUsage = async () => {
 const importToCcswitch = (row: ApiKey) => {
   const platform = row.group?.platform || 'anthropic'
   pendingCcsRow.value = row
-  selectedCcsClientType.value = platform === 'gemini' ? 'gemini' : 'claude'
+  selectedCcsClientType.value = ccsClientOptions.value[0]?.clientType ?? (platform === 'gemini' ? 'gemini' : 'claude')
   selectedCcsMirrorEndpoint.value = ccsMirrorOptions.value[0]?.endpoint || window.location.origin
   showCcsImportDialog.value = true
 }
