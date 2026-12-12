@@ -334,7 +334,7 @@ describe('user KeysView column settings', () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
 
     try {
-      const importButton = getButtonByText(wrapper, 'keys.importToCcSwitch')
+      const importButton = getButtonByText(wrapper, 'Import to CCS')
       await importButton.trigger('click')
       expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
       await wrapper.get('[data-test="close-dialog"]').trigger('click')
@@ -344,7 +344,7 @@ describe('user KeysView column settings', () => {
       await importButton.trigger('click')
       await getButtonByText(wrapper, `keys.ccsClientSelect.${choice}`).trigger('click')
       expect(open).not.toHaveBeenCalled()
-      await getButtonByText(wrapper.get('[role="dialog"]'), 'keys.importToCcSwitch').trigger('click')
+      await getButtonByText(wrapper.get('[role="dialog"]'), 'Import to CCS').trigger('click')
       expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
       expect(open).toHaveBeenCalledTimes(1)
       expect(open).toHaveBeenCalledWith(expect.stringMatching(/^ccswitch:\/\/v1\/import\?/), '_self')

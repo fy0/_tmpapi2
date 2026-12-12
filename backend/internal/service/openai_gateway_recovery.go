@@ -124,7 +124,7 @@ func gatewayRecoveryTransient(f gatewayRecoveryFailure) bool {
 		if errors.As(f.err, &pluginErr) && pluginErr.RequestSent {
 			return false
 		}
-		if classifyUpstreamTransportError(f.err).Persistent {
+		if classifyUpstreamTransportError(f.err) != upstreamTransportTransient {
 			return false
 		}
 		if errors.Is(f.err, io.EOF) || errors.Is(f.err, io.ErrUnexpectedEOF) || errors.Is(f.err, syscall.ECONNRESET) || errors.Is(f.err, syscall.EPIPE) {
