@@ -1,5 +1,28 @@
 # Fork migration sequence policy
 
+## 2026-12-12: upstream v0.2.24 through v0.2.28
+
+Compared all SQL filenames and Git blobs at each upstream tag with the prior
+upstream release and Fork baseline `50e1662f3`. Upstream v0.2.28 has 306 SQL files
+and a high-water prefix of 252. The Fork baseline has 315 SQL files and a
+high-water prefix of 265. Upstream added a single SQL file across the batch:
+
+| Upstream | Fork |
+| --- | --- |
+| 243_ollama_cloud_channel_monitor_provider.sql | 266_ollama_cloud_channel_monitor_provider.sql |
+
+The mapped migration runs transactionally after the existing Fork sequence.
+It extends the two monitor provider CHECK constraints from migration 238 and
+preserves the application-level platform validation established by Fork 249.
+All 315 historical SQL filenames and contents are byte-identical. The new
+SQL matches the upstream blob and adds no old-name checksum alias.
+`TestForkV0228OllamaMigrationFollowsHistoricalSequence` verifies the allocation,
+the new SQL checksum, and the full historical filename/content checksum.
+
+See `UPGRADE_V0.2.28_2026-12-12.md` for checksums, dependencies and verification.
+Production deployment remains blocked pending a real database snapshot rehearsal.
+
+
 ## 2026-11-19: upstream v0.2.20 through v0.2.23
 
 Compared all four upstream migration batches against v0.2.19 and the current
