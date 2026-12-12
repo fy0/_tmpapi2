@@ -125,6 +125,7 @@ func TestOpenAIResponsesWebSocket_FirstFrameContinuationPinsBoundAccountInSticky
 	t.Cleanup(billingCacheSvc.Stop)
 	gatewaySvc := service.NewOpenAIGatewayService(
 		accountRepo,
+		nil,
 		nil, nil, nil, nil, nil, nil,
 		cfg,
 		nil, nil,

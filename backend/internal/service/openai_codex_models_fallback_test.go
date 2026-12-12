@@ -24,6 +24,7 @@ func (r codexFallbackAccountRepo) ListModelAvailabilityCandidates(context.Contex
 func newCodexFallbackTestService(accounts []Account) *OpenAIGatewayService {
 	return NewOpenAIGatewayService(
 		codexFallbackAccountRepo{accounts: accounts},
+		nil,
 		nil, nil, nil, nil, nil, nil,
 		nil, // cfg
 		nil, nil, nil, nil, nil,

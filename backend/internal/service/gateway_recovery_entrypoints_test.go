@@ -70,7 +70,7 @@ func TestGatewayRecoveryRealHTTPEntrypoints(t *testing.T) {
 			case "chat_completions":
 				result, err = svc.ForwardAsChatCompletions(c.Request.Context(), c, account, body, "", "")
 			case "ws_http_bridge":
-				result, err = svc.proxyOpenAIWSHTTPBridgeTurn(c.Request.Context(), c, account, "sk-unit-test", body, len(body), "gpt-5", "", "", "", "", 1, func(message []byte) error { _, e := rec.Write(message); return e })
+				result, err = svc.proxyOpenAIWSHTTPBridgeTurn(c.Request.Context(), c, account, "sk-unit-test", body, len(body), "gpt-5", "", "", "", "", 1, nil, func(message []byte) error { _, e := rec.Write(message); return e })
 			default:
 				result, err = svc.Forward(c.Request.Context(), c, account, body)
 			}

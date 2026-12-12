@@ -421,6 +421,10 @@ func recoverOpenAIUpstream(c *gin.Context, request *http.Request, account *Accou
 		attempt, started := beginGatewayAttempt(c)
 		item := GatewayAttemptMetadata{Attempt: attempt, Model: requestModel, StartedAt: started}
 		resp, err := trip(attemptRequest)
+		if request.GetBody != nil && attemptRequest.GetBody == nil {
+			// A transport may take ownership of the body and disallow a replay.
+			replayable = false
+		}
 		failure := gatewayRecoveryFailure{kind: "transport", status: http.StatusBadGateway, err: err}
 		if err == nil && resp == nil {
 			err = io.ErrUnexpectedEOF
