@@ -4507,6 +4507,9 @@ func (h *OpenAIGatewayHandler) handleConcurrencyError(c *gin.Context, err error,
 
 func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError, streamStarted bool) {
 	if failoverErr != nil && failoverErr.RecoveryHandled {
+		if failoverErr.WriteOpenAIRecoveryPassthroughError(c) {
+			return
+		}
 		copyFailoverRetryAfter(c, failoverErr.ResponseHeaders)
 		// The original fault was matched once, before any write or retry. Do not
 		// reinterpret a rewritten status as another failover/rule input.

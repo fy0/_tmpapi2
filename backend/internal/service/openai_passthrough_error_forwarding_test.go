@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -196,6 +197,10 @@ func TestOpenAIGatewayService_APIKeyPassthrough_AppliesErrorPassthroughRules(t *
 
 		_, err := svc.Forward(context.Background(), c, account, []byte(`{"model":"gpt-5.4","input":"hi"}`))
 		require.Error(t, err)
+		var recovery *UpstreamFailoverError
+		if errors.As(err, &recovery) && recovery.RecoveryHandled {
+			require.True(t, recovery.WriteOpenAIRecoveryPassthroughError(c))
+		}
 		require.Equal(t, http.StatusBadRequest, rec.Code)
 
 		body := rec.Body.String()
@@ -255,6 +260,10 @@ func TestOpenAIGatewayService_APIKeyPassthrough_AppliesErrorPassthroughRules(t *
 
 		_, err := svc.Forward(context.Background(), c, account, []byte(`{"model":"gpt-5.4","input":"hi"}`))
 		require.Error(t, err)
+		var recovery *UpstreamFailoverError
+		if errors.As(err, &recovery) && recovery.RecoveryHandled {
+			require.True(t, recovery.WriteOpenAIRecoveryPassthroughError(c))
+		}
 		require.Equal(t, http.StatusUnprocessableEntity, rec.Code)
 		body := rec.Body.String()
 		require.Equal(t, "upstream_error", gjson.Get(body, "error.type").String())
@@ -353,6 +362,10 @@ func forwardOpenAIPassthroughErrorForTest(t *testing.T, c *gin.Context, upstream
 	}
 	_, err := svc.Forward(context.Background(), c, account, []byte(`{"model":"gpt-5.4","input":"hi"}`))
 	require.Error(t, err)
+	var recovery *UpstreamFailoverError
+	if errors.As(err, &recovery) && recovery.RecoveryHandled {
+		require.True(t, recovery.WriteOpenAIRecoveryPassthroughError(c))
+	}
 }
 
 func newOpenAIPassthroughErrorTestContext() (*httptest.ResponseRecorder, *gin.Context) {

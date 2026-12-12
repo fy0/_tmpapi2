@@ -613,7 +613,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if buildErr != nil {
 			return nil, buildErr
 		}
-		resp, err = s.doOpenAIUpstreamWithRecovery(c, upstreamReq, proxyURL, account)
+		resp, err = s.doOpenAIUpstreamWithRecovery(c, upstreamReq, proxyURL, account, 0)
 		if err != nil {
 			var decided *UpstreamFailoverError
 			if errors.As(err, &decided) && decided.RecoveryHandled {

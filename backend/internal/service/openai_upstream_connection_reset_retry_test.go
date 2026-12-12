@@ -23,9 +23,8 @@ import (
 // Issue #8933: a CDN reset of one upstream HTTP/2 connection fails every stream
 // multiplexed on it. When the reset lands after the connection was established
 // but before any byte reaches the client, Forward must replay the request once on
-// the same account instead of failing the account over. These tests pin the
-// retry window: pre-output reset retried once, post-output reset not retried,
-// timeout/cancel not retried, and a non-replayable body not retried.
+// the same account instead of failing the account over. These tests cover the
+// shared recovery budget, client cancellation, and requests that cannot be replayed.
 
 const openAIResetRetryCompletedStream = "event: response.created\n" +
 	`data: {"type":"response.created","response":{"id":"resp_reset_retry","status":"in_progress"}}` + "\n\n" +
@@ -160,8 +159,8 @@ func TestOpenAIForwardRetriesTransportConnectionResetBeforeResponseHeaders(t *te
 	require.Contains(t, rec.Body.String(), "response.completed")
 }
 
-// 重放本身再次被重置：整个请求只多试一次，随后按原错误返回 failover。
-func TestOpenAIForwardRetriesConnectionResetOnlyOnce(t *testing.T) {
+// 连接重置由 Fork 的共享恢复预算处理，预算耗尽后结束请求。
+func TestOpenAIForwardConnectionResetExhaustsSharedRecoveryBudget(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	newResetResponse := func(requestID string) *http.Response {
 		return openAIResetRetryStreamResponse(requestID, &openAIStreamReadThenErrorCloser{
@@ -172,6 +171,7 @@ func TestOpenAIForwardRetriesConnectionResetOnlyOnce(t *testing.T) {
 	upstream := &openAIResetRetryUpstream{responses: []*http.Response{
 		newResetResponse("rid-reset-first"),
 		newResetResponse("rid-reset-second"),
+		newResetResponse("rid-reset-third"),
 	}}
 	c, _, body, svc := newOpenAIResetRetryForward(t, upstream, nil)
 
@@ -180,7 +180,10 @@ func TestOpenAIForwardRetriesConnectionResetOnlyOnce(t *testing.T) {
 	var failoverErr *UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
-	require.Len(t, upstream.requests, 2, "a second reset must not start a third attempt")
+	require.Len(t, upstream.requests, 3, "the initial attempt and two retries share one budget")
+	require.True(t, failoverErr.RecoveryHandled)
+	require.Equal(t, http.StatusServiceUnavailable, failoverErr.ClientStatusCode)
+	require.False(t, failoverErr.ShouldRetryNextAccount())
 }
 
 // 已经向客户端写出字节后再重置：SSE 无法续传，不得重放（回归）。
@@ -207,8 +210,8 @@ func TestOpenAIForwardDoesNotRetryConnectionResetAfterClientOutput(t *testing.T)
 	require.Contains(t, rec.Body.String(), "partial")
 }
 
-// 超时 / 客户端取消不是共享连接被重置，不得重放。
-func TestOpenAIForwardDoesNotRetryConnectionResetOnTimeoutOrCancel(t *testing.T) {
+// 客户端取消时不得发起上游请求，独立的上游超时由共享恢复层处理。
+func TestOpenAIForwardRecoversUpstreamTimeoutWhileClientRemainsConnected(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	timeoutErr := &url.Error{Op: "Post", URL: "https://upstream.example/v1/responses", Err: &net.OpError{
 		Op: "read", Net: "tcp", Err: openAIResetRetryTimeoutError{},
@@ -226,15 +229,23 @@ func TestOpenAIForwardDoesNotRetryConnectionResetOnTimeoutOrCancel(t *testing.T)
 			upstream := &openAIResetRetryUpstream{
 				errors: []error{tc.err},
 				responses: []*http.Response{
-					openAIResetRetryStreamResponse("rid-unused", io.NopCloser(strings.NewReader(openAIResetRetryCompletedStream))),
+					nil,
+					openAIResetRetryStreamResponse("rid-after-timeout", io.NopCloser(strings.NewReader(openAIResetRetryCompletedStream))),
 				},
 			}
 			c, _, body, svc := newOpenAIResetRetryForward(t, upstream, tc.ctx)
 
-			_, err := svc.Forward(c.Request.Context(), c, newOpenAIResetRetryAccount(), body)
-
-			require.Error(t, err)
-			require.Len(t, upstream.requests, 1, "timeout/cancel must not be replayed")
+			result, err := svc.Forward(c.Request.Context(), c, newOpenAIResetRetryAccount(), body)
+			if tc.ctx != nil {
+				require.ErrorIs(t, err, context.Canceled)
+				require.Empty(t, upstream.requests)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			require.Equal(t, 5, result.Usage.InputTokens)
+			require.Len(t, upstream.bodies, 2)
+			require.Equal(t, upstream.bodies[0], upstream.bodies[1])
 		})
 	}
 }

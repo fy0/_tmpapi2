@@ -30,23 +30,26 @@ import (
 // session IDs, cache keys, continuation IDs, model and headers are never rebuilt.
 // A decided terminal error stops the existing handler loop rather than nesting
 // a second account-selection retry loop around an exhausted recovery budget.
-func (s *OpenAIGatewayService) doOpenAIUpstreamWithRecovery(c *gin.Context, request *http.Request, proxyURL string, account *Account) (*http.Response, error) {
+func (s *OpenAIGatewayService) doOpenAIUpstreamWithRecovery(c *gin.Context, request *http.Request, proxyURL string, account *Account, preludeKeepalive time.Duration) (*http.Response, error) {
 	// Several non-OpenAI adapters reuse this service. Keep their provider-specific
 	// policy/usage semantics unchanged until they have an explicit recovery adapter.
 	if account != nil && account.Platform != "" && account.Platform != PlatformOpenAI {
 		return s.doOpenAIUpstream(request, proxyURL, account)
 	}
+	options := defaultGatewayRecoveryOptions()
+	options.preludeKeepalive = preludeKeepalive
 	return recoverOpenAIUpstream(c, request, account, func(req *http.Request) (*http.Response, error) {
 		return s.doOpenAIUpstream(req, proxyURL, account)
-	}, defaultGatewayRecoveryOptions())
+	}, options)
 }
 
 type gatewayRecoveryOptions struct {
-	budget        time.Duration
-	prefixTimeout time.Duration
-	prefixBytes   int
-	delays        []time.Duration
-	jitter        bool
+	budget           time.Duration
+	prefixTimeout    time.Duration
+	prefixBytes      int
+	preludeKeepalive time.Duration
+	delays           []time.Duration
+	jitter           bool
 }
 
 func defaultGatewayRecoveryOptions() gatewayRecoveryOptions {
@@ -270,7 +273,7 @@ func gatewayRecoveryMessage(f gatewayRecoveryFailure) string {
 	return truncateString(message, 1024)
 }
 
-func gatewayRecoveryTerminal(c *gin.Context, f gatewayRecoveryFailure, rule *model.ErrorPassthroughRule, action, outcome string) *UpstreamFailoverError {
+func gatewayRecoveryTerminal(c *gin.Context, account *Account, f gatewayRecoveryFailure, rule *model.ErrorPassthroughRule, action, outcome string) *UpstreamFailoverError {
 	status := f.status
 	if status < 400 || status > 599 {
 		status = http.StatusBadGateway
@@ -304,13 +307,33 @@ func gatewayRecoveryTerminal(c *gin.Context, f gatewayRecoveryFailure, rule *mod
 	}
 	setOpsUpstreamError(c, f.httpStatus, gatewayRecoveryMessage(f), "")
 	SetGatewayRecoveryOutcome(c, outcome)
-	return &UpstreamFailoverError{
+	result := &UpstreamFailoverError{
 		StatusCode: f.status, ResponseBody: append([]byte(nil), f.body...), ResponseHeaders: headers,
 		RecoveryHandled: true, RecoveryAction: action, RecoveryRuleID: ruleID,
 		RecoveryFailureKind: f.kind, RecoveryUpstreamStatus: f.httpStatus,
 		NextAccountAction: NextAccountStop, ClientStatusCode: status, ClientMessage: message,
 		RequestScopedTransient: true,
 	}
+	if rule != nil && (action == model.ErrorActionPassthrough || action == model.ErrorActionRewrite) &&
+		f.kind == "http" && c != nil && c.GetBool("openai_passthrough") && !c.GetBool("openai_ws_http_bridge") {
+		upstreamMessage := extractUpstreamErrorMessage(f.body)
+		if rule.PassthroughBody {
+			result.recoveryPassthroughError = openAIPassthroughStructuredErrorPayload(f.body, account, "upstream_error", upstreamMessage, "")
+		} else {
+			safeMessage := sanitizeOpenAIPassthroughClientErrorText(account, upstreamMessage)
+			if rule.CustomMessage != nil {
+				safeMessage = *rule.CustomMessage
+			}
+			if safeMessage == "" {
+				safeMessage = "Upstream request failed"
+			}
+			result.recoveryPassthroughError = gin.H{"type": "upstream_error", "message": safeMessage}
+		}
+		if safeMessage, ok := result.recoveryPassthroughError["message"].(string); ok {
+			result.ClientMessage = safeMessage
+		}
+	}
+	return result
 }
 
 func recordGatewayRecoveryAttempt(c *gin.Context, observation *gatewayRequestObservation, account *Account, item GatewayAttemptMetadata, f *gatewayRecoveryFailure, rule *model.ErrorPassthroughRule) {
@@ -437,7 +460,9 @@ func recoverOpenAIUpstream(c *gin.Context, request *http.Request, account *Accou
 				resp.Body = &gatewayRecoveryBody{Reader: io.MultiReader(bytes.NewReader(prefix), resp.Body), closer: resp.Body}
 				failure.kind, failure.status, failure.body = "http", resp.StatusCode, prefix
 			} else if isEventStreamResponse(resp.Header) {
+				stopKeepalive := startOpenAISSEKeepalive(c, options.preludeKeepalive)
 				streamFailure, barrier := inspectGatewayRecoveryPrelude(resp, options)
+				stopKeepalive()
 				if streamFailure != nil {
 					failure = *streamFailure
 				} else {
@@ -469,7 +494,7 @@ func recoverOpenAIUpstream(c *gin.Context, request *http.Request, account *Accou
 				failure.kind, failure.err = "recovery_deadline", context.DeadlineExceeded
 				item.Action, item.Outcome = model.ErrorActionRetry, "exhausted"
 				recordGatewayRecoveryAttempt(c, observation, account, item, &failure, nil)
-				return nil, gatewayRecoveryTerminal(c, failure, nil, model.ErrorActionRetry, "exhausted")
+				return nil, gatewayRecoveryTerminal(c, account, failure, nil, model.ErrorActionRetry, "exhausted")
 			}
 			// A long accepted generation is not a retry attempt budget timeout.
 			budgetTimer = nil
@@ -504,7 +529,10 @@ func recoverOpenAIUpstream(c *gin.Context, request *http.Request, account *Accou
 		if rule != nil && action == model.ErrorActionRetry && failure.status == http.StatusTooManyRequests && !failure.unsafe {
 			transient = true
 		}
-		if rule == nil && transient {
+		capacityFailover := failure.kind == "stream_event" && (failure.status == 529 ||
+			(isOpenAIUpstreamCapacityShedEvent(failure.body) &&
+				gatewayRecoveryRetryAfter(failure.headers, failure.body) > options.budget))
+		if rule == nil && transient && !capacityFailover {
 			action = model.ErrorActionRetry
 		}
 		if action == "" && failure.err != nil && retry > 0 {
@@ -516,10 +544,11 @@ func recoverOpenAIUpstream(c *gin.Context, request *http.Request, account *Accou
 				_ = resp.Body.Close()
 			}
 			cleanup()
-			return nil, gatewayRecoveryTerminal(c, failure, nil, model.ErrorActionRetry, "stopped_after_retry")
+			return nil, gatewayRecoveryTerminal(c, account, failure, nil, model.ErrorActionRetry, "stopped_after_retry")
 		}
 		legacyStreamFault := failure.kind == "stream_event" && (failure.status == http.StatusTooManyRequests || openAIStreamCredentialAuthFailure(failure.body) || isOpenAIUpstreamAccessStateError("", failure.body) || isOpenAIContextWindowError("", failure.body) || isOpenAICompatibleModelNotFoundBody(failure.body))
-		if policyFault || (action == "" && ((failure.kind != "stream_event" && failure.kind != "stream_read") || legacyStreamFault)) {
+		bridgeFailedTurn := failure.kind == "stream_event" && c.GetBool("openai_ws_http_bridge")
+		if policyFault || (action == "" && ((failure.kind != "stream_event" && failure.kind != "stream_read") || legacyStreamFault || bridgeFailedTurn || capacityFailover)) {
 			item.Outcome = "legacy_handling"
 			recordGatewayRecoveryAttempt(c, observation, account, item, &failure, nil)
 			if resp != nil && resp.Body != nil {
@@ -552,7 +581,7 @@ func recoverOpenAIUpstream(c *gin.Context, request *http.Request, account *Accou
 		}
 		recordGatewayRecoveryAttempt(c, observation, account, item, &failure, rule)
 		if !allowed {
-			return nil, gatewayRecoveryTerminal(c, failure, rule, action, outcome)
+			return nil, gatewayRecoveryTerminal(c, account, failure, rule, action, outcome)
 		}
 		SetGatewayRecoveryOutcome(c, "retrying")
 		timer := time.NewTimer(delay)

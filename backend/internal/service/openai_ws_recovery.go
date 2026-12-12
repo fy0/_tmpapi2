@@ -135,7 +135,7 @@ func (a *gatewayWSRecoveryAttempt) recover(err error, headers http.Header, event
 			a.item.Action, a.item.Outcome = model.ErrorActionRetry, "stopped_after_retry"
 			recordGatewayRecoveryAttempt(a.c, a.observation, a.account, a.item, &failure, nil)
 			a.recorded = true
-			return gatewayRecoveryTerminal(a.c, failure, nil, model.ErrorActionRetry, "stopped_after_retry")
+			return gatewayRecoveryTerminal(a.c, a.account, failure, nil, model.ErrorActionRetry, "stopped_after_retry")
 		}
 		return nil
 	}
@@ -162,7 +162,7 @@ func (a *gatewayWSRecoveryAttempt) recover(err error, headers http.Header, event
 		SetGatewayRecoveryOutcome(a.c, "retrying")
 		return &gatewayWSRecoveryRetry{delay: delay}
 	}
-	return gatewayRecoveryTerminal(a.c, failure, rule, action, outcome)
+	return gatewayRecoveryTerminal(a.c, a.account, failure, rule, action, outcome)
 }
 
 func (a *gatewayWSRecoveryAttempt) finish() {

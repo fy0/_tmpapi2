@@ -351,6 +351,10 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	}
 
 	agentTaskRecoveryTried := false
+	var preludeKeepalive time.Duration
+	if reqStream && s.cfg != nil && !openAICompactClientWantsStream(c) {
+		preludeKeepalive = time.Duration(s.cfg.Gateway.StreamKeepaliveInterval) * time.Second
+	}
 	compactModelFallbackRetried := false
 	rejectedFieldRetryState := openAIResponsesRejectedFieldRetryStateForRequest(c, body)
 	var resp *http.Response
@@ -374,7 +378,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		}
 
 		upstreamStart := time.Now()
-		resp, err = s.doOpenAIUpstreamWithRecovery(c, upstreamReq, proxyURL, account)
+		resp, err = s.doOpenAIUpstreamWithRecovery(c, upstreamReq, proxyURL, account, preludeKeepalive)
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 		if err != nil {
 			// Transport-level failure (proxy/DNS/TCP/TLS — no HTTP response). Convert to
@@ -976,9 +980,11 @@ func writeOpenAIPassthroughStructuredErrorEnvelope(
 	upstreamMsg string,
 	fallbackMessage string,
 ) {
-	if c == nil {
-		return
-	}
+	writeOpenAIPassthroughErrorPayload(c, downstreamStatus, upstreamHeaders,
+		openAIPassthroughStructuredErrorPayload(body, account, fallbackType, upstreamMsg, fallbackMessage))
+}
+
+func openAIPassthroughStructuredErrorPayload(body []byte, account *Account, fallbackType, upstreamMsg, fallbackMessage string) gin.H {
 	errType := openAIPassthroughClientErrorField(account, gjson.GetBytes(body, "error.type"))
 	if errType == "" {
 		errType = fallbackType
@@ -1002,6 +1008,15 @@ func writeOpenAIPassthroughStructuredErrorEnvelope(
 		message = "Upstream request failed"
 	}
 	errorPayload["message"] = message
+	return errorPayload
+}
+
+func writeOpenAIPassthroughErrorPayload(c *gin.Context, downstreamStatus int, upstreamHeaders http.Header, errorPayload gin.H) {
+	if c == nil {
+		return
+	}
+	code, _ := errorPayload["code"].(string)
+	message, _ := errorPayload["message"].(string)
 
 	// compact 心跳已把响应头提交为 200 时，错误只能以 response.failed 终止事件
 	// 回传。通用桥接会把 code 固定为 upstream_error，这里直接带上结构化 code，
@@ -1018,6 +1033,16 @@ func writeOpenAIPassthroughStructuredErrorEnvelope(
 	}
 	writeOpenAIPassthroughErrorHeaders(c.Writer.Header(), upstreamHeaders)
 	c.Data(downstreamStatus, "application/json; charset=utf-8", payload)
+}
+
+// WriteOpenAIRecoveryPassthroughError writes the original rule's sanitized response.
+func (e *UpstreamFailoverError) WriteOpenAIRecoveryPassthroughError(c *gin.Context) bool {
+	if e == nil || e.recoveryPassthroughError == nil || c == nil ||
+		(c.Writer.Written() && !openAICompactClientWantsStream(c)) {
+		return false
+	}
+	writeOpenAIPassthroughErrorPayload(c, e.ClientStatusCode, e.ResponseHeaders, e.recoveryPassthroughError)
+	return true
 }
 
 func (s *OpenAIGatewayService) handleFailoverErrorResponsePassthrough(

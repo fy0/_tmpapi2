@@ -281,7 +281,7 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 	if account.ProxyID != nil && account.Proxy != nil {
 		proxyURL = account.Proxy.URL()
 	}
-	resp, err := s.doOpenAIUpstreamWithRecovery(c, upstreamReq, proxyURL, account)
+	resp, err := s.doOpenAIUpstreamWithRecovery(c, upstreamReq, proxyURL, account, 0)
 	if err != nil {
 		return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
 	}
