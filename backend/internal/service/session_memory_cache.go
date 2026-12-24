@@ -128,8 +128,10 @@ func (c *sessionMemoryCache) Delete(key string) {
 func (c *sessionMemoryCache) deleteIfCurrent(key string, value sessionMemoryValue) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if element := c.entries[key]; element != nil && element.Value.(*sessionMemoryEntry).value == value {
-		c.removeLocked(element)
+	if element := c.entries[key]; element != nil {
+		if entry, ok := element.Value.(*sessionMemoryEntry); ok && entry.value == value {
+			c.removeLocked(element)
+		}
 	}
 }
 
