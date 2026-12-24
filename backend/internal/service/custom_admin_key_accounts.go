@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -39,7 +40,7 @@ func scopedAccountFieldPermissions(fields map[string]json.RawMessage, create boo
 				return nil, infraerrors.BadRequest("SCOPED_ACCOUNT_STATUS", "账户状态无效")
 			}
 			permission = "accounts.status"
-		case "schedulable":
+		case "schedulable", "clear_sticky_sessions":
 			permission = "accounts.status"
 		case "concurrency", "priority", "load_factor", "expires_at", "auto_pause_on_expired":
 			permission = "accounts.schedule"
@@ -124,7 +125,7 @@ func scopedAccountFieldPermissions(fields map[string]json.RawMessage, create boo
 		}
 		if !create || permission == "accounts.schedule" || permission == "accounts.network" || permission == "accounts.rate.write" {
 			permissions = append(permissions, permission)
-		} else if key == "status" || key == "schedulable" {
+		} else if key == "status" || key == "schedulable" || key == "clear_sticky_sessions" {
 			return nil, infraerrors.BadRequest("SCOPED_ACCOUNT_INPUT", "创建不支持状态字段")
 		}
 	}
@@ -211,12 +212,13 @@ func (s *adminServiceImpl) ScopedAdminWrite(ctx context.Context, id int64, actio
 		}
 		return s.scopedAdminCreateTransaction(ctx, &CreateAccountInput{ProxyID: input.ProxyID, ProxyMode: proxyMode, Name: input.Name, Notes: input.Notes, Platform: input.Platform, Type: input.Type, Credentials: input.Credentials, Extra: input.Extra, RateMultiplier: input.RateMultiplier, GroupIDs: input.GroupIDs, Concurrency: input.Concurrency, Priority: input.Priority, LoadFactor: input.LoadFactor, ExpiresAt: input.ExpiresAt, AutoPauseOnExpired: input.AutoPause, SkipDefaultGroupBind: true})
 	}
+	var clearStickySessions bool
 	result, err := s.scopedAdminTransaction(ctx, id, action == "accounts.delete", func(txctx context.Context) (*Account, error) {
 		a, e := s.accountRepo.GetByID(txctx, id)
-		if e != nil {
-			return nil, infraerrors.NotFound("SCOPED_ACCOUNT_NOT_FOUND", "账户不存在")
+		if e != nil && !errors.Is(e, ErrAccountNotFound) {
+			return nil, e
 		}
-		if a == nil {
+		if e != nil || a == nil {
 			return nil, infraerrors.NotFound("SCOPED_ACCOUNT_NOT_FOUND", "账户不存在")
 		}
 		resource := scopedAccountResource(a)
@@ -275,11 +277,14 @@ func (s *adminServiceImpl) ScopedAdminWrite(ctx context.Context, id int64, actio
 			ExpiresAt      *int64         `json:"expires_at"`
 			AutoPause      *bool          `json:"auto_pause_on_expired"`
 			Schedulable    *bool          `json:"schedulable"`
+
+			ClearStickySessions *bool `json:"clear_sticky_sessions,omitempty"`
 		}
 		body, _ := json.Marshal(fields)
 		if e = json.Unmarshal(body, &input); e != nil {
 			return nil, infraerrors.BadRequest("SCOPED_ACCOUNT_INPUT", "请求格式无效")
 		}
+		clearStickySessions = input.ClearStickySessions != nil && *input.ClearStickySessions
 		if input.GroupIDs != nil {
 			groups, err := scopedAdminMergeGroups(principal.Policy, resource, a.GroupIDs, *input.GroupIDs)
 			if err != nil {
@@ -313,6 +318,10 @@ func (s *adminServiceImpl) ScopedAdminWrite(ctx context.Context, id int64, actio
 		}
 		return updated, nil
 	})
+	// 受限更新在外层事务提交后才能切断粘性。
+	if err == nil && clearStickySessions {
+		_, err = s.invalidateAccountStickySessions(ctx, id)
+	}
 	return result, err
 }
 

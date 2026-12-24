@@ -1,6 +1,8 @@
 package service
 
 import (
+	"context"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +15,7 @@ const digestSessionTTL = 5 * time.Minute
 type sessionEntry struct {
 	uuid      string
 	accountID int64
+	savedAt   time.Time
 	expiresAt time.Time
 }
 
@@ -50,7 +53,8 @@ func (s *DigestSessionStore) Save(groupID int64, prefixHash, digestChain, uuid s
 	if ttl <= 0 {
 		ttl = digestSessionTTL
 	}
-	s.cache.Store(ns+digestChain, &sessionEntry{uuid: uuid, accountID: accountID, expiresAt: time.Now().Add(ttl)})
+	now := time.Now()
+	s.cache.Store(ns+digestChain, &sessionEntry{uuid: uuid, accountID: accountID, savedAt: now, expiresAt: now.Add(ttl)})
 	if oldDigestChain != "" && oldDigestChain != digestChain {
 		s.cache.Delete(ns + oldDigestChain)
 	}
@@ -58,16 +62,32 @@ func (s *DigestSessionStore) Save(groupID int64, prefixHash, digestChain, uuid s
 
 // Find 查找摘要会话，在消息边界上返回最长匹配及对应 matchedChain。
 func (s *DigestSessionStore) Find(groupID int64, prefixHash, digestChain string) (uuid string, accountID int64, matchedChain string, found bool) {
-	if digestChain == "" {
+	return s.find(context.Background(), nil, groupID, prefixHash, digestChain)
+}
+
+func (s *DigestSessionStore) find(ctx context.Context, cache GatewayCache, groupID int64, prefixHash, digestChain string) (string, int64, string, bool) {
+	if s == nil || digestChain == "" {
 		return "", 0, "", false
 	}
 	ns := buildNS(groupID, prefixHash)
-	if val, chain, ok := s.cache.longestDigestPrefix(ns, digestChain); ok {
-		if e, ok := val.(*sessionEntry); ok {
-			return e.uuid, e.accountID, chain, true
+	val, chain, _ := s.cache.longestDigestPrefix(ns, digestChain)
+	entry, ok := val.(*sessionEntry)
+	if !ok {
+		return "", 0, "", false
+	}
+	if cache != nil {
+		cutAt, err := cache.GetAccountStickyCutAt(ctx, entry.accountID)
+		if err != nil {
+			// 摘要匹配接口只返回命中状态，校验失败时保留条目并阻止回写。
+			slog.WarnContext(ctx, "digest_session_cut_check_failed", "account_id", entry.accountID, "error", err)
+			return "", 0, "", false
+		}
+		if cutAt > 0 && entry.savedAt.UnixMicro() < cutAt {
+			s.cache.deleteIfCurrent(ns+chain, entry)
+			return "", 0, "", false
 		}
 	}
-	return "", 0, "", false
+	return entry.uuid, entry.accountID, chain, true
 }
 
 // buildNS 构建 namespace 前缀

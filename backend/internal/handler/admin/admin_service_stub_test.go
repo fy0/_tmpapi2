@@ -40,6 +40,8 @@ type stubAdminService struct {
 	createSparkShadowErr                error
 	updateAccountErr                    error
 	lastUpdateAccountInput              *service.UpdateAccountInput
+	clearStickyAccountID                int64
+	clearStickyErr                      error
 	bulkUpdateAccountErr                error
 	lastBulkUpdateAccountInput          *service.BulkUpdateAccountsInput
 	getAccountResult                    *service.Account
@@ -543,6 +545,11 @@ func (s *stubAdminService) UpdateAccount(ctx context.Context, id int64, input *s
 	}
 	account := service.Account{ID: id, Name: input.Name, Status: service.StatusActive}
 	return &account, nil
+}
+
+func (s *stubAdminService) ClearAccountStickySessions(_ context.Context, id int64) (int64, error) {
+	s.clearStickyAccountID = id
+	return 1780000000123456, s.clearStickyErr
 }
 
 func (s *stubAdminService) UpdateAccountExtra(ctx context.Context, id int64, updates map[string]any) error {

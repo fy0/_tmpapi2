@@ -524,6 +524,14 @@ var ErrReasoningContentNotFound = errors.New("reasoning content not found")
 // GatewayCache defines cache operations for gateway service.
 // Provides sticky session storage, retrieval, refresh and deletion capabilities.
 type GatewayCache interface {
+	StickySessionInvalidator
+	GetAccountStickyCutAt(ctx context.Context, accountID int64) (int64, error)
+
+	// 任务和响应归属使用原始整数，不参与账号粘性切断。
+	GetStickyRawInt64(ctx context.Context, groupID int64, sessionHash string) (int64, error)
+	SetStickyRawInt64(ctx context.Context, groupID int64, sessionHash string, value int64, ttl time.Duration) error
+	DeleteStickyRawKey(ctx context.Context, groupID int64, sessionHash string) error
+
 	// GetSessionAccountID 获取粘性会话绑定的账号 ID；无绑定时返回
 	// ErrStickySessionNotFound，使 service 层无需依赖具体缓存实现即可
 	// 区分"未绑定"与真实读取失败。
@@ -569,7 +577,7 @@ type GatewayCache interface {
 // need to implement it for ordinary gateway tests.
 type GatewayStickySessionCompareCache interface {
 	// CompareAndBindSessionAccountID writes accountID and returns true when the
-	// key is missing, already holds accountID (only the TTL is refreshed) or
+	// key is missing or invalidated, already holds accountID (TTL refresh) or
 	// holds one of replaceableAccountIDs, i.e. a value this request may have
 	// written itself. A key holding any other account was rebound by another
 	// request: it is left alone and false is returned.
@@ -1085,6 +1093,22 @@ func (s *GatewayService) GenerateSessionHash(parsed *ParsedRequest) string {
 	return ""
 }
 
+func (s *GatewayService) InvalidateAccountStickySessions(ctx context.Context, accountID int64) (int64, error) {
+	if s.cache == nil {
+		return 0, errors.New("gateway cache unavailable")
+	}
+	cutAt, err := s.cache.InvalidateAccountStickySessions(ctx, accountID)
+	if err != nil {
+		return 0, err
+	}
+	if s.sessionLimitCache != nil {
+		if err := s.sessionLimitCache.ClearAccountSessions(ctx, accountID); err != nil {
+			return 0, err
+		}
+	}
+	return cutAt, nil
+}
+
 // BindStickySession sets session -> account binding with standard TTL.
 func (s *GatewayService) BindStickySession(ctx context.Context, groupID *int64, sessionHash string, accountID int64) error {
 	if sessionHash == "" || accountID <= 0 || s.cache == nil {
@@ -1161,11 +1185,8 @@ func (s *GatewayService) GetCachedSessionAccountID(ctx context.Context, groupID 
 
 // FindGeminiSession 查找 Gemini 会话（基于内容摘要链的 Fallback 匹配）
 // 返回最长匹配的会话信息（uuid, accountID）
-func (s *GatewayService) FindGeminiSession(_ context.Context, groupID int64, prefixHash, digestChain string) (uuid string, accountID int64, matchedChain string, found bool) {
-	if digestChain == "" || s.digestStore == nil {
-		return "", 0, "", false
-	}
-	return s.digestStore.Find(groupID, prefixHash, digestChain)
+func (s *GatewayService) FindGeminiSession(ctx context.Context, groupID int64, prefixHash, digestChain string) (uuid string, accountID int64, matchedChain string, found bool) {
+	return s.digestStore.find(ctx, s.cache, groupID, prefixHash, digestChain)
 }
 
 // SaveGeminiSession 保存 Gemini 会话。oldDigestChain 为 Find 返回的 matchedChain，用于删旧 key。
@@ -1178,11 +1199,8 @@ func (s *GatewayService) SaveGeminiSession(_ context.Context, groupID int64, pre
 }
 
 // FindAnthropicSession 查找 Anthropic 会话（基于内容摘要链的 Fallback 匹配）
-func (s *GatewayService) FindAnthropicSession(_ context.Context, groupID int64, prefixHash, digestChain string) (uuid string, accountID int64, matchedChain string, found bool) {
-	if digestChain == "" || s.digestStore == nil {
-		return "", 0, "", false
-	}
-	return s.digestStore.Find(groupID, prefixHash, digestChain)
+func (s *GatewayService) FindAnthropicSession(ctx context.Context, groupID int64, prefixHash, digestChain string) (uuid string, accountID int64, matchedChain string, found bool) {
+	return s.digestStore.find(ctx, s.cache, groupID, prefixHash, digestChain)
 }
 
 // SaveAnthropicSession 保存 Anthropic 会话

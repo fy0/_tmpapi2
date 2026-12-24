@@ -240,7 +240,7 @@ type attemptPolicyStickyCache struct {
 }
 
 func newAttemptPolicyStickyCache() *attemptPolicyStickyCache {
-	return &attemptPolicyStickyCache{bindings: make(map[string]int64)}
+	return &attemptPolicyStickyCache{GatewayCache: newStickyMemoryGatewayCache(), bindings: make(map[string]int64)}
 }
 
 func (c *attemptPolicyStickyCache) GetSessionAccountID(_ context.Context, groupID int64, sessionHash string) (int64, error) {

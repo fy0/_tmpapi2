@@ -138,14 +138,22 @@ func (s *grokMediaSlotBindings) GetGrokVideoPendingBilling(_ context.Context, ke
 	return s.pending[key], nil
 }
 
-func (s *grokMediaSlotBindings) GetSessionAccountID(_ context.Context, groupID int64, key string) (int64, error) {
+func (s *grokMediaSlotBindings) GetStickyRawInt64(_ context.Context, groupID int64, key string) (int64, error) {
 	if groupID != 24 || key != s.key {
 		return 0, service.ErrStickySessionNotFound
 	}
 	return s.owner, nil
 }
-func (s *grokMediaSlotBindings) SetSessionAccountID(_ context.Context, _ int64, key string, owner int64, _ time.Duration) error {
+func (s *grokMediaSlotBindings) SetStickyRawInt64(_ context.Context, _ int64, key string, owner int64, _ time.Duration) error {
 	s.key, s.owner = key, owner
+	s.writes++
+	return nil
+}
+func (s *grokMediaSlotBindings) SetSessionAccountID(context.Context, int64, string, int64, time.Duration) error {
+	s.writes++
+	return nil
+}
+func (s *grokMediaSlotBindings) DeleteStickyRawKey(context.Context, int64, string) error {
 	s.writes++
 	return nil
 }

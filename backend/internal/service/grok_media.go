@@ -326,7 +326,7 @@ func (s *OpenAIGatewayService) BindGrokMediaVideoRequestAccount(
 			ttl = sticky
 		}
 	}
-	return s.cache.SetSessionAccountID(ctx, derefGroupID(groupID), cacheKey, accountID, ttl)
+	return s.cache.SetStickyRawInt64(ctx, derefGroupID(groupID), cacheKey, accountID, ttl)
 }
 
 func (s *OpenAIGatewayService) ResolveGrokMediaVideoRequestAccount(
@@ -342,7 +342,7 @@ func (s *OpenAIGatewayService) ResolveGrokMediaVideoRequestAccount(
 	if cacheKey == "" {
 		return 0, fmt.Errorf("grok video request binding is invalid")
 	}
-	return s.cache.GetSessionAccountID(ctx, derefGroupID(groupID), cacheKey)
+	return s.cache.GetStickyRawInt64(ctx, derefGroupID(groupID), cacheKey)
 }
 
 // SelectGrokMediaVideoRequestAccount only admits the already authenticated

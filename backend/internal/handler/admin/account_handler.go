@@ -167,6 +167,7 @@ type UpdateAccountRequest struct {
 	Priority                *int           `json:"priority"`
 	RateMultiplier          *float64       `json:"rate_multiplier"`
 	LoadFactor              *int           `json:"load_factor"`
+	ClearStickySessions     *bool          `json:"clear_sticky_sessions,omitempty"`
 	Status                  string         `json:"status" binding:"omitempty,oneof=active inactive error"`
 	GroupIDs                *[]int64       `json:"group_ids"`
 	ExpiresAt               *int64         `json:"expires_at"`
@@ -187,6 +188,7 @@ type BulkUpdateAccountsRequest struct {
 	Priority                *int                      `json:"priority"`
 	RateMultiplier          *float64                  `json:"rate_multiplier"`
 	LoadFactor              *int                      `json:"load_factor"`
+	ClearStickySessions     *bool                     `json:"clear_sticky_sessions,omitempty"`
 	Status                  string                    `json:"status" binding:"omitempty,oneof=active inactive error"`
 	Schedulable             *bool                     `json:"schedulable"`
 	GroupIDs                *[]int64                  `json:"group_ids"`
@@ -1206,6 +1208,7 @@ func (h *AccountHandler) Update(c *gin.Context) {
 		Priority:              req.Priority,    // 指针类型，nil 表示未提供
 		RateMultiplier:        req.RateMultiplier,
 		LoadFactor:            req.LoadFactor,
+		ClearStickySessions:   req.ClearStickySessions,
 		Status:                req.Status,
 		GroupIDs:              req.GroupIDs,
 		ExpiresAt:             req.ExpiresAt,
@@ -2361,6 +2364,7 @@ func (h *AccountHandler) BulkUpdate(c *gin.Context) {
 		req.Priority != nil ||
 		req.RateMultiplier != nil ||
 		req.LoadFactor != nil ||
+		(req.ClearStickySessions != nil && *req.ClearStickySessions) ||
 		req.Status != "" ||
 		req.Schedulable != nil ||
 		req.GroupIDs != nil ||
@@ -2382,6 +2386,7 @@ func (h *AccountHandler) BulkUpdate(c *gin.Context) {
 		Priority:              req.Priority,
 		RateMultiplier:        req.RateMultiplier,
 		LoadFactor:            req.LoadFactor,
+		ClearStickySessions:   req.ClearStickySessions,
 		Status:                req.Status,
 		Schedulable:           req.Schedulable,
 		GroupIDs:              req.GroupIDs,
@@ -2684,6 +2689,21 @@ func (h *AccountHandler) ClearTempUnschedulable(c *gin.Context) {
 	}
 
 	response.Success(c, gin.H{"message": "Temp unschedulable cleared successfully"})
+}
+
+// DELETE /api/v1/admin/accounts/:id/sticky-sessions
+func (h *AccountHandler) ClearStickySessions(c *gin.Context) {
+	accountID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || accountID <= 0 {
+		response.BadRequest(c, "Invalid account ID")
+		return
+	}
+	cutAt, err := h.adminService.ClearAccountStickySessions(c.Request.Context(), accountID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"account_id": accountID, "invalidated_at_us": cutAt})
 }
 
 // GetTodayStats handles getting account today statistics

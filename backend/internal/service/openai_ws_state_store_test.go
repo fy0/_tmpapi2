@@ -178,6 +178,7 @@ func TestEnsureBindingCapacity_DoesNotEvictWhenUpdatingExistingKey(t *testing.T)
 }
 
 type openAIWSStateStoreTimeoutProbeCache struct {
+	stubGatewayCache
 	setHasDeadline    bool
 	getHasDeadline    bool
 	deleteHasDeadline bool
@@ -186,7 +187,7 @@ type openAIWSStateStoreTimeoutProbeCache struct {
 	delDeadlineDelta  time.Duration
 }
 
-func (c *openAIWSStateStoreTimeoutProbeCache) GetSessionAccountID(ctx context.Context, _ int64, _ string) (int64, error) {
+func (c *openAIWSStateStoreTimeoutProbeCache) GetStickyRawInt64(ctx context.Context, _ int64, _ string) (int64, error) {
 	if deadline, ok := ctx.Deadline(); ok {
 		c.getHasDeadline = true
 		c.getDeadlineDelta = time.Until(deadline)
@@ -194,7 +195,7 @@ func (c *openAIWSStateStoreTimeoutProbeCache) GetSessionAccountID(ctx context.Co
 	return 123, nil
 }
 
-func (c *openAIWSStateStoreTimeoutProbeCache) SetSessionAccountID(ctx context.Context, _ int64, _ string, _ int64, _ time.Duration) error {
+func (c *openAIWSStateStoreTimeoutProbeCache) SetStickyRawInt64(ctx context.Context, _ int64, _ string, _ int64, _ time.Duration) error {
 	if deadline, ok := ctx.Deadline(); ok {
 		c.setHasDeadline = true
 		c.setDeadlineDelta = time.Until(deadline)
@@ -206,7 +207,7 @@ func (c *openAIWSStateStoreTimeoutProbeCache) RefreshSessionTTL(context.Context,
 	return nil
 }
 
-func (c *openAIWSStateStoreTimeoutProbeCache) DeleteSessionAccountID(ctx context.Context, _ int64, _ string) error {
+func (c *openAIWSStateStoreTimeoutProbeCache) DeleteStickyRawKey(ctx context.Context, _ int64, _ string) error {
 	if deadline, ok := ctx.Deadline(); ok {
 		c.deleteHasDeadline = true
 		c.delDeadlineDelta = time.Until(deadline)
@@ -250,9 +251,9 @@ func TestOpenAIWSStateStore_RedisOpsUseShortTimeout(t *testing.T) {
 
 	require.NoError(t, store.DeleteResponseAccount(ctx, groupID, "resp_timeout_probe"))
 
-	require.True(t, probe.setHasDeadline, "SetSessionAccountID 应携带独立超时上下文")
-	require.True(t, probe.deleteHasDeadline, "DeleteSessionAccountID 应携带独立超时上下文")
-	require.False(t, probe.getHasDeadline, "GetSessionAccountID 本用例应由本地缓存命中，不触发 Redis 读取")
+	require.True(t, probe.setHasDeadline, "SetStickyRawInt64 应携带独立超时上下文")
+	require.True(t, probe.deleteHasDeadline, "DeleteStickyRawKey 应携带独立超时上下文")
+	require.False(t, probe.getHasDeadline, "GetStickyRawInt64 本用例应由本地缓存命中，不触发 Redis 读取")
 	require.Greater(t, probe.setDeadlineDelta, 2*time.Second)
 	require.LessOrEqual(t, probe.setDeadlineDelta, 3*time.Second)
 	require.Greater(t, probe.delDeadlineDelta, 2*time.Second)
@@ -263,7 +264,7 @@ func TestOpenAIWSStateStore_RedisOpsUseShortTimeout(t *testing.T) {
 	accountID2, err2 := store2.GetResponseAccount(ctx, groupID, "resp_cache_only")
 	require.NoError(t, err2)
 	require.Equal(t, int64(123), accountID2)
-	require.True(t, probe2.getHasDeadline, "GetSessionAccountID 在缓存未命中时应携带独立超时上下文")
+	require.True(t, probe2.getHasDeadline, "GetStickyRawInt64 在缓存未命中时应携带独立超时上下文")
 	require.Greater(t, probe2.getDeadlineDelta, 2*time.Second)
 	require.LessOrEqual(t, probe2.getDeadlineDelta, 3*time.Second)
 }

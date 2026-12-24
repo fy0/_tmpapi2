@@ -747,7 +747,7 @@ type responseBindContextProbeCache struct {
 	setDeadlines     []time.Time
 }
 
-func (c *responseBindContextProbeCache) SetSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64, ttl time.Duration) error {
+func (c *responseBindContextProbeCache) SetStickyRawInt64(ctx context.Context, groupID int64, sessionHash string, accountID int64, ttl time.Duration) error {
 	c.setContextErrors = append(c.setContextErrors, ctx.Err())
 	if deadline, ok := ctx.Deadline(); ok {
 		c.setDeadlines = append(c.setDeadlines, deadline)
@@ -755,14 +755,34 @@ func (c *responseBindContextProbeCache) SetSessionAccountID(ctx context.Context,
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return c.stubGatewayCache.SetSessionAccountID(ctx, groupID, sessionHash, accountID, ttl)
+	return c.stubGatewayCache.SetStickyRawInt64(ctx, groupID, sessionHash, accountID, ttl)
+}
+
+func (c *stubGatewayCache) InvalidateAccountStickySessions(context.Context, int64) (int64, error) {
+	return 0, nil
+}
+
+func (c *stubGatewayCache) GetAccountStickyCutAt(context.Context, int64) (int64, error) {
+	return 0, nil
+}
+
+func (c *stubGatewayCache) GetStickyRawInt64(ctx context.Context, groupID int64, sessionHash string) (int64, error) {
+	return c.GetSessionAccountID(ctx, groupID, sessionHash)
+}
+
+func (c *stubGatewayCache) SetStickyRawInt64(ctx context.Context, groupID int64, sessionHash string, value int64, ttl time.Duration) error {
+	return c.SetSessionAccountID(ctx, groupID, sessionHash, value, ttl)
+}
+
+func (c *stubGatewayCache) DeleteStickyRawKey(ctx context.Context, groupID int64, sessionHash string) error {
+	return c.DeleteSessionAccountID(ctx, groupID, sessionHash)
 }
 
 func (c *stubGatewayCache) GetSessionAccountID(ctx context.Context, groupID int64, sessionHash string) (int64, error) {
 	if id, ok := c.sessionBindings[sessionHash]; ok {
 		return id, nil
 	}
-	return 0, errors.New("not found")
+	return 0, ErrStickySessionNotFound
 }
 
 func (c *stubGatewayCache) SetSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64, ttl time.Duration) error {

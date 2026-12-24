@@ -165,6 +165,7 @@ func (h *AccountHandler) ScopedAdminKeyAccounts(c *gin.Context) {
 
 	fields := map[string]json.RawMessage{}
 	action := ""
+	var cutAt int64
 	var run func(context.Context, *service.Account) (*service.Account, error)
 	switch {
 	case path == base && c.Request.Method == "POST":
@@ -180,6 +181,13 @@ func (h *AccountHandler) ScopedAdminKeyAccounts(c *gin.Context) {
 		}
 	case path == base+"/:id" && c.Request.Method == "DELETE":
 		action = "accounts.delete"
+	case path == base+"/:id/sticky-sessions" && c.Request.Method == "DELETE":
+		action = "accounts.status"
+		run = func(txctx context.Context, a *service.Account) (*service.Account, error) {
+			var err error
+			cutAt, err = h.adminService.ClearAccountStickySessions(txctx, a.ID)
+			return a, err
+		}
 	case path == base+"/:id/schedulable" && c.Request.Method == "POST":
 		if c.ShouldBindJSON(&fields) != nil || len(fields) != 1 || fields["schedulable"] == nil {
 			response.Error(c, 400, "仅支持 schedulable 字段")
@@ -217,12 +225,17 @@ func (h *AccountHandler) ScopedAdminKeyAccounts(c *gin.Context) {
 		return
 	}
 	a, err := api.ScopedAdminWrite(ctx, id, action, fields, run)
+	// 提交后切断粘性失败时仍需失效已更新的凭证。
+	if a != nil && id > 0 && fields["credentials"] != nil {
+		h.invalidateScopedAccountToken(ctx, a)
+	}
 	if err != nil {
 		scopedAdminAccountError(c, err)
 		return
 	}
-	if id > 0 && fields["credentials"] != nil {
-		h.invalidateScopedAccountToken(ctx, a)
+	if path == base+"/:id/sticky-sessions" {
+		response.Success(c, gin.H{"account_id": id, "invalidated_at_us": cutAt})
+		return
 	}
 	response.Success(c, gin.H{"id": a.ID, "status": a.Status})
 }
@@ -301,15 +314,15 @@ func (h *AccountHandler) scopedAdminBulkUpdate(c *gin.Context, api service.Scope
 	result := service.BulkUpdateAccountsResult{SuccessIDs: []int64{}, FailedIDs: []int64{}, Results: []service.BulkUpdateAccountResult{}}
 	for _, id := range uniqueIDs {
 		account, err := api.ScopedAdminWrite(c.Request.Context(), id, "", fields, nil)
+		if account != nil && fields["credentials"] != nil {
+			h.invalidateScopedAccountToken(c.Request.Context(), account)
+		}
 		item := service.BulkUpdateAccountResult{AccountID: id, Success: err == nil}
 		if err != nil {
 			_, item.Error = scopedAdminAccountErrorDetails(err)
 			result.Failed++
 			result.FailedIDs = append(result.FailedIDs, id)
 		} else {
-			if fields["credentials"] != nil {
-				h.invalidateScopedAccountToken(c.Request.Context(), account)
-			}
 			result.Success++
 			result.SuccessIDs = append(result.SuccessIDs, id)
 		}

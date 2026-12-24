@@ -41,6 +41,7 @@ func (u *gemini5MDFixUpstreamStub) DoWithTLS(req *http.Request, proxyURL string,
 }
 
 type geminiResponsesStateMemoryCache struct {
+	stubGatewayCache
 	mu         sync.Mutex
 	entries    map[string][]byte
 	setCalls   int

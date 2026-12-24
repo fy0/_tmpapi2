@@ -32,7 +32,7 @@ import (
 // compositePoolTestCache 按 (groupID, cacheKey) 记录 sticky 绑定，并原样记录全部
 // Set/Delete 的 cacheKey，供命名空间（openai: 前缀）断言使用。
 type compositePoolTestCache struct {
-	GatewayCache
+	stubGatewayCache
 	mu       sync.Mutex
 	bindings map[string]int64
 	setKeys  []string

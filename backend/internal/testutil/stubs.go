@@ -91,6 +91,22 @@ var _ service.GatewayCache = StubGatewayCache{}
 
 type StubGatewayCache struct{}
 
+func (StubGatewayCache) InvalidateAccountStickySessions(context.Context, int64) (int64, error) {
+	return 0, nil
+}
+func (StubGatewayCache) GetAccountStickyCutAt(context.Context, int64) (int64, error) {
+	return 0, nil
+}
+func (StubGatewayCache) GetStickyRawInt64(context.Context, int64, string) (int64, error) {
+	return 0, service.ErrStickySessionNotFound
+}
+func (StubGatewayCache) SetStickyRawInt64(context.Context, int64, string, int64, time.Duration) error {
+	return nil
+}
+func (StubGatewayCache) DeleteStickyRawKey(context.Context, int64, string) error {
+	return nil
+}
+
 func (c StubGatewayCache) GetSessionAccountID(_ context.Context, _ int64, _ string) (int64, error) {
 	return 0, nil
 }
@@ -132,6 +148,10 @@ func (c StubGatewayCache) GetReasoningContent(_ context.Context, _ string) (stri
 var _ service.SessionLimitCache = StubSessionLimitCache{}
 
 type StubSessionLimitCache struct{}
+
+func (StubSessionLimitCache) ClearAccountSessions(context.Context, int64) error {
+	return nil
+}
 
 func (c StubSessionLimitCache) RegisterSession(_ context.Context, _ int64, _ string, _ int, _ time.Duration) (bool, error) {
 	return true, nil

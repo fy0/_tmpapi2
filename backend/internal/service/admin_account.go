@@ -56,6 +56,24 @@ func (s *adminServiceImpl) GetAccount(ctx context.Context, id int64) (*Account, 
 	return s.accountRepo.GetByID(ctx, id)
 }
 
+func (s *adminServiceImpl) ClearAccountStickySessions(ctx context.Context, id int64) (int64, error) {
+	account, err := s.accountRepo.GetByID(ctx, id)
+	if err != nil {
+		return 0, err
+	}
+	if account == nil {
+		return 0, ErrAccountNotFound
+	}
+	return s.invalidateAccountStickySessions(ctx, id)
+}
+
+func (s *adminServiceImpl) invalidateAccountStickySessions(ctx context.Context, id int64) (int64, error) {
+	if s.stickySessionInvalidator == nil {
+		return 0, errors.New("sticky session invalidator unavailable")
+	}
+	return s.stickySessionInvalidator.InvalidateAccountStickySessions(ctx, id)
+}
+
 func (s *adminServiceImpl) GetAccountsByIDs(ctx context.Context, ids []int64) ([]*Account, error) {
 	if len(ids) == 0 {
 		return []*Account{}, nil
@@ -1072,6 +1090,12 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		}
 	}
 
+	if input.ClearStickySessions != nil && *input.ClearStickySessions {
+		if _, err := s.invalidateAccountStickySessions(ctx, id); err != nil {
+			return nil, err
+		}
+	}
+
 	// 重新查询以确保返回完整数据（包括正确的 Proxy 关联对象）
 	updated, err := s.accountRepo.GetByID(ctx, id)
 	if err != nil {
@@ -1172,12 +1196,13 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	}
 
 	needMixedChannelCheck := input.GroupIDs != nil && !input.SkipMixedChannelCheck
+	clearStickySessions := input.ClearStickySessions != nil && *input.ClearStickySessions
 
 	// 预取所有目标账号，供凭据守卫/代理守卫/混合渠道检查/ollama_cloud 保存期门禁共用，
 	// 避免多次 DB 查询。ollama_cloud 门禁需要读到「变更后状态」（credentials/extra 合并、
 	// status/schedulable 切换），所以携带这些输入时也必须预取。
 	var cachedTargets []*Account
-	if len(input.Credentials) > 0 || input.ProxyID != nil || needMixedChannelCheck || openAISettings.any() || input.ProbeEnabled != nil || input.RateMultiplier != nil || input.Schedulable != nil || input.Status != "" || len(input.Extra) > 0 {
+	if clearStickySessions || len(input.Credentials) > 0 || input.ProxyID != nil || needMixedChannelCheck || openAISettings.any() || input.ProbeEnabled != nil || input.RateMultiplier != nil || input.Schedulable != nil || input.Status != "" || len(input.Extra) > 0 {
 		loaded, err := s.accountRepo.GetByIDs(ctx, input.AccountIDs)
 		if err != nil {
 			return nil, err
@@ -1197,13 +1222,13 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		}
 		result.LongContextInheritedCount = inheritedCount
 	}
-	if input.ProbeEnabled != nil {
+	if input.ProbeEnabled != nil || clearStickySessions {
 		for _, accountID := range input.AccountIDs {
 			account, ok := targetsByID[accountID]
 			if !ok {
 				return nil, ErrAccountNotFound
 			}
-			if !isUpstreamBillingProbeAccount(account) {
+			if input.ProbeEnabled != nil && !isUpstreamBillingProbeAccount(account) {
 				return nil, ErrUpstreamBillingProbeAccountInvalid
 			}
 		}
@@ -1398,6 +1423,18 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		result.Success++
 		result.SuccessIDs = append(result.SuccessIDs, accountID)
 		result.Results = append(result.Results, entry)
+	}
+
+	if clearStickySessions {
+		var cutErrors []error
+		for _, id := range result.SuccessIDs {
+			if _, err := s.invalidateAccountStickySessions(ctx, id); err != nil {
+				cutErrors = append(cutErrors, fmt.Errorf("account %d: %w", id, err))
+			}
+		}
+		if len(cutErrors) > 0 {
+			return nil, errors.Join(cutErrors...)
+		}
 	}
 
 	return result, nil

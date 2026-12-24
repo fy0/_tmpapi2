@@ -39,6 +39,8 @@ type SessionLimitCache interface {
 	// 导致后续新会话在超时窗口内全部被拒
 	UnregisterSession(ctx context.Context, accountID int64, sessionUUID string) error
 
+	ClearAccountSessions(ctx context.Context, accountID int64) error
+
 	// GetActiveSessionCount 获取当前活跃会话数
 	// 返回未过期的会话数量
 	GetActiveSessionCount(ctx context.Context, accountID int64) (int, error)

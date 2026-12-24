@@ -249,6 +249,7 @@ var _ AccountRepository = (*mockAccountRepoForPlatform)(nil)
 
 // mockGatewayCacheForPlatform 单平台测试用的 cache mock
 type mockGatewayCacheForPlatform struct {
+	stubGatewayCache
 	sessionBindings map[string]int64
 	deletedSessions map[string]int
 }

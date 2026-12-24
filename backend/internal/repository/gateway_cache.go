@@ -15,6 +15,7 @@ import (
 )
 
 const stickySessionPrefix = "sticky_session:"
+const stickySessionCutPrefix = "sticky_session_cut:account:"
 const openAIResponsesSessionWindowPrefix = "openai_responses_session_window:"
 const liveCallPrefix = "live:call:"
 
@@ -36,21 +37,95 @@ func buildOpenAIResponsesSessionWindowKey(groupID int64, sessionHash string) str
 	return fmt.Sprintf("%s%d:%s", openAIResponsesSessionWindowPrefix, groupID, sessionHash)
 }
 
+// Redis TIME 是所有副本的共同时间源。显式格式化，避免 Lua 将微秒值转成科学计数法。
+const stickyNowLua = `
+local function nowUs()
+  local t = redis.call('TIME')
+  return string.format('%.0f', tonumber(t[1]) * 1000000 + tonumber(t[2]))
+end
+`
+
+var invalidateAccountStickyScript = redis.NewScript(stickyNowLua + `
+local cutAt = nowUs()
+redis.call('SET', KEYS[1], cutAt, 'EX', 86400)
+return cutAt
+`)
+
+func (c *gatewayCache) InvalidateAccountStickySessions(ctx context.Context, accountID int64) (int64, error) {
+	key := stickySessionCutPrefix + strconv.FormatInt(accountID, 10)
+	return invalidateAccountStickyScript.Run(ctx, c.rdb, []string{key}).Int64()
+}
+
+func (c *gatewayCache) GetAccountStickyCutAt(ctx context.Context, accountID int64) (int64, error) {
+	key := stickySessionCutPrefix + strconv.FormatInt(accountID, 10)
+	cutAt, err := c.rdb.Get(ctx, key).Int64()
+	if errors.Is(err, redis.Nil) {
+		return 0, nil
+	}
+	return cutAt, err
+}
+
+// 归属记录与粘性键共用命名空间，值始终为原始整数。
+func (c *gatewayCache) GetStickyRawInt64(ctx context.Context, groupID int64, sessionHash string) (int64, error) {
+	value, err := c.rdb.Get(ctx, buildSessionKey(groupID, sessionHash)).Int64()
+	if errors.Is(err, redis.Nil) {
+		return 0, service.ErrStickySessionNotFound
+	}
+	return value, err
+}
+
+func (c *gatewayCache) SetStickyRawInt64(ctx context.Context, groupID int64, sessionHash string, value int64, ttl time.Duration) error {
+	return c.rdb.Set(ctx, buildSessionKey(groupID, sessionHash), value, ttl).Err()
+}
+
+func (c *gatewayCache) DeleteStickyRawKey(ctx context.Context, groupID int64, sessionHash string) error {
+	return c.rdb.Del(ctx, buildSessionKey(groupID, sessionHash)).Err()
+}
+
+// 读、判断切断和删除/替换在同一个脚本内完成。旧版纯数字绑定的时间为 0。
+const readStickySessionLua = `
+local existingID = redis.call('GET', KEYS[1])
+local invalidated = false
+if existingID then
+  local boundAt = '0'
+  if string.find(existingID, ':', 1, true) then
+    existingID, boundAt = string.match(existingID, '^(%-?%d+):(%d+)$')
+  end
+  if not existingID or not string.match(existingID, '^%-?%d+$') then
+    return redis.error_reply('invalid sticky session binding')
+  end
+  local cutAt = redis.call('GET', '` + stickySessionCutPrefix + `' .. existingID)
+  invalidated = cutAt and tonumber(boundAt) < tonumber(cutAt)
+end
+`
+
+var getStickySessionScript = redis.NewScript(readStickySessionLua + `
+if invalidated then
+  redis.call('DEL', KEYS[1])
+  return false
+end
+return existingID
+`)
+
 func (c *gatewayCache) GetSessionAccountID(ctx context.Context, groupID int64, sessionHash string) (int64, error) {
 	key := buildSessionKey(groupID, sessionHash)
-	accountID, err := c.rdb.Get(ctx, key).Int64()
-	if err != nil {
-		if errors.Is(err, redis.Nil) {
-			return 0, service.ErrStickySessionNotFound
-		}
-		return 0, err
+	accountID, err := getStickySessionScript.Run(ctx, c.rdb, []string{key}).Int64()
+	if errors.Is(err, redis.Nil) {
+		return 0, service.ErrStickySessionNotFound
 	}
-	return accountID, nil
+	return accountID, err
 }
+
+const writeStickySessionLua = `
+redis.call('SET', KEYS[1], ARGV[1] .. ':' .. nowUs(), 'PX', ARGV[2])
+return 1
+`
+
+var setStickySessionScript = redis.NewScript(stickyNowLua + writeStickySessionLua)
 
 func (c *gatewayCache) SetSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64, ttl time.Duration) error {
 	key := buildSessionKey(groupID, sessionHash)
-	return c.rdb.Set(ctx, key, accountID, ttl).Err()
+	return setStickySessionScript.Run(ctx, c.rdb, []string{key}, accountID, ttl.Milliseconds()).Err()
 }
 
 func (c *gatewayCache) RefreshSessionTTL(ctx context.Context, groupID int64, sessionHash string, ttl time.Duration) error {
@@ -66,34 +141,25 @@ func (c *gatewayCache) RefreshSessionTTL(ctx context.Context, groupID int64, ses
 // Called when the bound account becomes unavailable (e.g., error status, disabled,
 // or unschedulable), allowing subsequent requests to select a new available account.
 func (c *gatewayCache) DeleteSessionAccountID(ctx context.Context, groupID int64, sessionHash string) error {
-	key := buildSessionKey(groupID, sessionHash)
-	return c.rdb.Del(ctx, key).Err()
+	return c.DeleteStickyRawKey(ctx, groupID, sessionHash)
 }
 
-// compareAndBindStickySessionScript writes the served account unless another
-// request rebound the key during the forward. ARGV[1] is the account, ARGV[2]
-// the TTL in milliseconds and ARGV[3..] the accounts this request failed over
-// from, which it may have written itself. A key already holding the account only
-// gets its TTL refreshed; a missing key and one holding a replaceable account
-// are written; any other value is left alone and 0 is returned.
-var compareAndBindStickySessionScript = redis.NewScript(`
-local current = redis.call('GET', KEYS[1])
-if current == ARGV[1] then
-  redis.call('PEXPIRE', KEYS[1], ARGV[2])
-  return 1
-end
-if current == false then
-  redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
-  return 1
-end
-for i = 3, #ARGV do
-  if current == ARGV[i] then
-    redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
-    return 1
+// 已切断的绑定视为空位。活跃绑定只允许同账号续期或替换本次失败的账号。
+var compareAndBindStickySessionScript = redis.NewScript(stickyNowLua + readStickySessionLua + `
+if existingID and not invalidated then
+  if existingID == ARGV[1] then
+    return redis.call('PEXPIRE', KEYS[1], ARGV[2])
   end
+  local replaceable = false
+  for i = 3, #ARGV do
+    if existingID == ARGV[i] then
+      replaceable = true
+      break
+    end
+  end
+  if not replaceable then return 0 end
 end
-return 0
-`)
+` + writeStickySessionLua)
 
 func (c *gatewayCache) CompareAndBindSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64, replaceableAccountIDs []int64, ttl time.Duration) (bool, error) {
 	if c == nil || c.rdb == nil {
@@ -102,7 +168,6 @@ func (c *gatewayCache) CompareAndBindSessionAccountID(ctx context.Context, group
 	if strings.TrimSpace(sessionHash) == "" || ttl <= 0 {
 		return false, errors.New("invalid sticky session bind")
 	}
-	// The bound values are stored as decimal strings (see SetSessionAccountID).
 	args := make([]any, 0, 2+len(replaceableAccountIDs))
 	args = append(args, strconv.FormatInt(accountID, 10), ttl.Milliseconds())
 	for _, replaceableAccountID := range replaceableAccountIDs {

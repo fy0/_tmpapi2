@@ -225,6 +225,11 @@ func (c *sessionLimitCache) UnregisterSession(ctx context.Context, accountID int
 	return c.rdb.ZRem(ctx, sessionLimitKey(accountID), sessionUUID).Err()
 }
 
+// UNLINK 立即移除键并在后台释放 ZSET，避免按会话数阻塞 Redis。
+func (c *sessionLimitCache) ClearAccountSessions(ctx context.Context, accountID int64) error {
+	return c.rdb.Unlink(ctx, sessionLimitKey(accountID)).Err()
+}
+
 // RefreshSession 刷新会话时间戳
 func (c *sessionLimitCache) RefreshSession(ctx context.Context, accountID int64, sessionUUID string, idleTimeout time.Duration) error {
 	if sessionUUID == "" {

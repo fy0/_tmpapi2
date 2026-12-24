@@ -124,6 +124,15 @@ func (c *sessionMemoryCache) Delete(key string) {
 	}
 }
 
+// Redis 查询期间可能有并发写入，只驱逐本次命中的旧条目。
+func (c *sessionMemoryCache) deleteIfCurrent(key string, value sessionMemoryValue) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if element := c.entries[key]; element != nil && element.Value.(*sessionMemoryEntry).value == value {
+		c.removeLocked(element)
+	}
+}
+
 func (c *sessionMemoryCache) removeLocked(element *list.Element) {
 	entry, _ := element.Value.(*sessionMemoryEntry)
 	delete(c.entries, entry.key)

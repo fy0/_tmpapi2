@@ -26,6 +26,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -97,6 +98,7 @@ func (m *countingConcurrencyCache) GetUserConcurrency(context.Context, int64) (i
 // stickyMemoryGatewayCache 提供进程内粘性会话绑定，驱动 scheduler 的
 // session-sticky 预占槽位路径（Acquired=true + ReleaseFunc）。
 type stickyMemoryGatewayCache struct {
+	testutil.StubGatewayCache
 	mu         sync.Mutex
 	bindings   map[string]int64
 	bindingKey func(groupID int64, sessionHash string) string
@@ -108,6 +110,18 @@ func newStickyMemoryGatewayCache() *stickyMemoryGatewayCache {
 
 func (c *stickyMemoryGatewayCache) key(groupID int64, sessionHash string) string {
 	return fmt.Sprintf("%d:%s", groupID, sessionHash)
+}
+
+func (c *stickyMemoryGatewayCache) GetStickyRawInt64(ctx context.Context, groupID int64, key string) (int64, error) {
+	return c.GetSessionAccountID(ctx, groupID, key)
+}
+
+func (c *stickyMemoryGatewayCache) SetStickyRawInt64(ctx context.Context, groupID int64, key string, value int64, ttl time.Duration) error {
+	return c.SetSessionAccountID(ctx, groupID, key, value, ttl)
+}
+
+func (c *stickyMemoryGatewayCache) DeleteStickyRawKey(ctx context.Context, groupID int64, key string) error {
+	return c.DeleteSessionAccountID(ctx, groupID, key)
 }
 
 func (c *stickyMemoryGatewayCache) GetSessionAccountID(_ context.Context, groupID int64, sessionHash string) (int64, error) {

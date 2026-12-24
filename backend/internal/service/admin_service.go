@@ -93,6 +93,7 @@ type AdminService interface {
 	// It never creates an account.
 	RecoverDuplicateAccount(ctx context.Context, id int64, actorScope, operationKey string) (*Account, error)
 	UpdateAccount(ctx context.Context, id int64, input *UpdateAccountInput) (*Account, error)
+	ClearAccountStickySessions(ctx context.Context, id int64) (int64, error)
 	// UpdateAccountExtra 仅对 Extra 做 JSONB 增量合并（key 级覆盖），不会影响其它字段或运行态键。
 	// 用于刷新流程持久化 account_uuid / org_uuid 等少量键，避免被全量快照覆盖。
 	UpdateAccountExtra(ctx context.Context, id int64, updates map[string]any) error
@@ -458,7 +459,8 @@ type UpdateAccountInput struct {
 	ProbeEnabled          *bool
 	GroupSyncEnabled      *bool
 	RateSyncEnabled       *bool
-	SkipMixedChannelCheck bool // 跳过混合渠道检查（用户已确认风险）
+	SkipMixedChannelCheck bool  // 跳过混合渠道检查（用户已确认风险）
+	ClearStickySessions   *bool `json:"clear_sticky_sessions,omitempty"`
 }
 
 // BulkUpdateAccountsInput describes the payload for bulk updating accounts.
@@ -480,6 +482,7 @@ type BulkUpdateAccountsInput struct {
 	// SkipMixedChannelCheck skips the mixed channel risk check when binding groups.
 	// This should only be set when the caller has explicitly confirmed the risk.
 	SkipMixedChannelCheck bool
+	ClearStickySessions   *bool `json:"clear_sticky_sessions,omitempty"`
 }
 
 type BulkUpdateAccountFilters struct {
@@ -732,7 +735,12 @@ type adminServiceImpl struct {
 	billingService        *BillingService
 	userPlatformQuotaRepo UserPlatformQuotaRepository
 	// 分组平台变更后用来失效渠道缓存；可为 nil（缓存会在 TTL 到期后自然重建）
-	channelCacheInvalidator ChannelCacheInvalidator
+	channelCacheInvalidator  ChannelCacheInvalidator
+	stickySessionInvalidator StickySessionInvalidator
+}
+
+type StickySessionInvalidator interface {
+	InvalidateAccountStickySessions(ctx context.Context, accountID int64) (int64, error)
 }
 
 // ChannelCacheInvalidator 失效渠道缓存。
@@ -776,6 +784,7 @@ func NewAdminService(
 	channelCacheInvalidator ChannelCacheInvalidator,
 	billingService *BillingService,
 	userPlatformQuotaRepo UserPlatformQuotaRepository,
+	stickySessionInvalidator StickySessionInvalidator,
 ) AdminService {
 	return &adminServiceImpl{
 		cfg:                  cfg,
@@ -806,7 +815,8 @@ func NewAdminService(
 		compositeResolver:    compositeResolver,
 		billingService:       billingService,
 
-		channelCacheInvalidator: channelCacheInvalidator,
-		userPlatformQuotaRepo:   userPlatformQuotaRepo,
+		channelCacheInvalidator:  channelCacheInvalidator,
+		userPlatformQuotaRepo:    userPlatformQuotaRepo,
+		stickySessionInvalidator: stickySessionInvalidator,
 	}
 }
