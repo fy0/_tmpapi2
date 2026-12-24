@@ -1,6 +1,9 @@
 package service
 
-import "strings"
+import (
+	"maps"
+	"strings"
+)
 
 const featureKeyCodexImageGenerationBridge = "codex_image_generation_bridge"
 
@@ -106,4 +109,39 @@ func (a *Account) CodexImageGenerationExplicitToolPolicy() string {
 		return normalizeCodexImageGenerationExplicitToolPolicy(policy)
 	}
 	return codexImageGenerationExplicitToolPolicyAllow
+}
+
+func hasExplicitCodexImageGenerationPolicy(extra map[string]any) bool {
+	if extra == nil {
+		return false
+	}
+	if policy, ok := stringOverrideFromMap(extra, featureKeyCodexImageGenerationExplicitToolPolicy); ok && strings.TrimSpace(policy) != "" {
+		return true
+	}
+	if boolOverrideFromMap(extra, featureKeyCodexImageGenerationBridge, "codex_image_generation_bridge_enabled") != nil {
+		return true
+	}
+	openaiConfig, _ := extra[PlatformOpenAI].(map[string]any)
+	if policy, ok := stringOverrideFromMap(openaiConfig, featureKeyCodexImageGenerationExplicitToolPolicy); ok && strings.TrimSpace(policy) != "" {
+		return true
+	}
+	return boolOverrideFromMap(openaiConfig, featureKeyCodexImageGenerationBridge, "codex_image_generation_bridge_enabled") != nil
+}
+
+// prepareCodexImageGenerationExplicitToolPolicyExtraForCreate defaults newly created
+// OpenAI APIKey accounts to stripping Codex /responses image_generation tools when the
+// caller has not supplied an explicit image tool policy or bridge override.
+func prepareCodexImageGenerationExplicitToolPolicyExtraForCreate(platform, accountType string, extra map[string]any) map[string]any {
+	if platform != PlatformOpenAI || accountType != AccountTypeAPIKey {
+		return extra
+	}
+	if hasExplicitCodexImageGenerationPolicy(extra) {
+		return extra
+	}
+	prepared := maps.Clone(extra)
+	if prepared == nil {
+		prepared = make(map[string]any, 1)
+	}
+	prepared[featureKeyCodexImageGenerationExplicitToolPolicy] = codexImageGenerationExplicitToolPolicyStrip
+	return prepared
 }

@@ -820,6 +820,7 @@ func (s *CRSSyncService) SyncFromCRS(ctx context.Context, input SyncFromCRSInput
 				result.Items = append(result.Items, item)
 				continue
 			}
+			extra = prepareCodexImageGenerationExplicitToolPolicyExtraForCreate(PlatformOpenAI, AccountTypeAPIKey, extra)
 			account := &Account{
 				Name:        defaultName(src.Name, src.ID),
 				Platform:    PlatformOpenAI,
